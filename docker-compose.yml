@@ -1,0 +1,105 @@
+x-airflow-common: &airflow-common
+  build: ./airflow
+  image: airflow-adventureworks:2.10.4
+  environment:
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "true"
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${AIRFLOW_DB_USER}:${AIRFLOW_DB_PASSWORD}@airflow_metadb:5432/${AIRFLOW_DB_NAME}
+    AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY:-}
+    AIRFLOW__WEBSERVER__EXPOSE_CONFIG: "false"
+    AIRFLOW__WEBSERVER__WORKERS: "2"
+    AIRFLOW__WEBSERVER__WEB_SERVER_MASTER_TIMEOUT: "300"
+    AIRFLOW__WEBSERVER__WEB_SERVER_WORKER_TIMEOUT: "300"
+    AIRFLOW_CONN_POSTGRES_DW: '{"conn_type": "postgres", "host": "postgres_dw", "port": 5432, "schema": "${DW_DATABASE}", "login": "${DW_USER}", "password": "${DW_PASSWORD:?defina DW_PASSWORD no .env}"}'
+    AIRFLOW_CONN_MSSQL_OLTP: '{"conn_type": "mssql", "host": "sqlserver_oltp", "port": 1433, "schema": "${OLTP_DATABASE}", "login": "${OLTP_USER}", "password": "${OLTP_PASSWORD:?defina OLTP_PASSWORD no .env}", "extra": {"driver": "${OLTP_DRIVER}"}}'
+    AW_SQL_DIR: /opt/airflow/sql
+    AW_RESULTADOS_DIR: /opt/airflow/resultados
+  volumes:
+    - ./dags:/opt/airflow/dags
+    - ./sql:/opt/airflow/sql
+    - ./resultados:/opt/airflow/resultados
+    - ./logs:/opt/airflow/logs
+  user: "50000:0"
+  depends_on:
+    airflow_metadb:
+      condition: service_healthy
+
+services:
+  postgres_dw:
+    image: postgres:15
+    container_name: postgres_dw
+    environment:
+      POSTGRES_USER: ${DW_USER}
+      POSTGRES_PASSWORD: ${DW_PASSWORD:?defina DW_PASSWORD no .env}
+      POSTGRES_DB: ${DW_DATABASE}
+    ports:
+      - "5432:5432"
+    volumes:
+      - dw_data:/var/lib/postgresql/data
+    restart: unless-stopped
+
+  sqlserver_oltp:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: sqlserver_oltp
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: ${OLTP_PASSWORD:?defina OLTP_PASSWORD no .env}
+    ports:
+      - "1433:1433"
+    volumes:
+      - mssql_data:/var/opt/mssql
+      - ./backup:/var/opt/mssql/backup
+      - ./sql/oltp:/scripts
+    restart: unless-stopped
+
+  airflow_metadb:
+    image: postgres:15
+    container_name: airflow_metadb
+    environment:
+      POSTGRES_USER: ${AIRFLOW_DB_USER}
+      POSTGRES_PASSWORD: ${AIRFLOW_DB_PASSWORD:?defina AIRFLOW_DB_PASSWORD no .env}
+      POSTGRES_DB: ${AIRFLOW_DB_NAME}
+    volumes:
+      - airflow_metadb_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER}"]
+      interval: 5s
+      retries: 10
+    restart: unless-stopped
+
+  airflow_init:
+    <<: *airflow-common
+    container_name: airflow_init
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        airflow db migrate &&
+        airflow users create --username "${AIRFLOW_ADMIN_USER}" --password "${AIRFLOW_ADMIN_PASSWORD:?defina AIRFLOW_ADMIN_PASSWORD no .env}" \
+          --firstname Admin --lastname DW --role Admin --email admin@example.com || true
+
+  airflow_webserver:
+    <<: *airflow-common
+    container_name: airflow_webserver
+    command: webserver
+    ports:
+      - "8080:8080"
+    restart: unless-stopped
+    depends_on:
+      airflow_init:
+        condition: service_completed_successfully
+
+  airflow_scheduler:
+    <<: *airflow-common
+    container_name: airflow_scheduler
+    command: scheduler
+    restart: unless-stopped
+    depends_on:
+      airflow_init:
+        condition: service_completed_successfully
+
+volumes:
+  dw_data:
+  mssql_data:
+  airflow_metadb_data:

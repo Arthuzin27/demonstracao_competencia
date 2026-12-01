@@ -1,0 +1,12 @@
+.env
+.env.*
+!.env.example
+
+backup/*.bak
+
+logs/
+airflow/plugins/
+
+__pycache__/
+*.pyc
+.venv/
